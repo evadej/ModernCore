@@ -14,7 +14,13 @@ int main()
 	using namespace mc::gfx;
 	NativeD3D9State state{};
 	if (defaults.nativeD3D9 || state.selected) return 2;
-	state.selected = true;
+	mc::Config runtime{};
+	runtime.telemetry = runtime.autoHitchReport = true;
+	state.Select(runtime);
+	if (runtime.telemetry || runtime.autoHitchReport || runtime.cameraInterp || runtime.occlusionOff) {
+		puts("FAIL fallback retains reporting, replay frustum or occlusion override");
+		return 6;
+	}
 	if (state.OnCreated(false, true) != NativeAction::None ||
 	    state.OnCreated(true, false) != NativeAction::None) return 3;
 	if (state.OnCreated(true, true) != NativeAction::Install) return 4;

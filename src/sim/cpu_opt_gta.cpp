@@ -71,7 +71,7 @@ StoreStaticShadowFn g_origStore          = nullptr;
 IsEntityOccludedFn  g_origIsOccluded     = nullptr;
 EmptyShadowEntry    g_cache[kSets][kWays]{};
 bool                g_shadowInstalled    = false;
-bool                g_occlusionInstalled = false;
+void (__cdecl *g_origOcclusionProcess)() = nullptr;
 bool                g_dnVertColInstalled = false;
 bool                g_dnVertColRetained  = true;
 bool                g_dnVertColExtMod    = false;
@@ -164,7 +164,15 @@ bool __cdecl HkStoreStaticShadow(
 	return ok;
 }
 
-void __cdecl HkOcclusionProcess() { *reinterpret_cast<int32_t *>(kNumActiveOccluders) = 0; }
+void __cdecl HkOcclusionProcess()
+{
+	// A replacement device may fall back to native D3D9 after an earlier D3D11 session.
+	if (!g_cfg.occlusionOff) {
+		g_origOcclusionProcess();
+		return;
+	}
+	*reinterpret_cast<int32_t *>(kNumActiveOccluders) = 0;
+}
 
 bool __fastcall HkIsEntityOccluded(void *self, void *edx)
 {
@@ -306,7 +314,7 @@ bool InstallStaticShadowCache()
 
 bool InstallOcclusionOff()
 {
-	if (g_occlusionInstalled) return true;
+	if (g_origOcclusionProcess) return true;
 	if (!g_cfg.occlusionOff) { LogInfo("OcclusionOff: disabled in ModernCore.ini"); return false; }
 	if (!IsGta10US()) { LogInfo("OcclusionOff: non-1.0US exe - skipped"); return false; }
 	static constexpr uint8_t kExpect[14] = { 0x51, 0xA1, 0x14, 0x29, 0xB7, 0x00, 0x53, 0x55, 0x56, 0x57, 0x33, 0xFF, 0x3B, 0xC7 };
@@ -315,11 +323,12 @@ bool InstallOcclusionOff()
 		LogInfo("OcclusionOff: 0x7201C0 already patched or non-standard - skipped");
 		return false;
 	}
-	uint8_t jmp[5] = { 0xE9u, 0, 0, 0, 0 };
-	const int32_t rel = Rel32(reinterpret_cast<const void *>(kOcclusionProcess), reinterpret_cast<const void *>(&HkOcclusionProcess));
-	memcpy(jmp + 1, &rel, 4);
-	if (!PatchBytes(kOcclusionProcess, nullptr, jmp, 5)) { LogWarn("OcclusionOff: PatchBytes(0x7201C0) failed"); return false; }
-	g_occlusionInstalled = true;
+	// Preserve both whole instructions (push ecx, mov eax,[addr]) for a later native device.
+	if (!PatchTrampoline(kOcclusionProcess, 6, kExpect, reinterpret_cast<void *>(&HkOcclusionProcess),
+	                     reinterpret_cast<void **>(&g_origOcclusionProcess))) {
+		LogWarn("OcclusionOff: could not hook 0x7201C0");
+		return false;
+	}
 	// Also early-out CEntity::IsEntityOccluded (0x71FAE0) before it computes GetBoundCentre -> TransformFromObjectSpace.
 	static constexpr uint8_t kExpectOcc[6] = { 0x81, 0xEC, 0xAC, 0x00, 0x00, 0x00 };
 	const bool occFastOk = PatchTrampoline(kIsEntityOccluded, 6, kExpectOcc, reinterpret_cast<void *>(&HkIsEntityOccluded), reinterpret_cast<void **>(&g_origIsOccluded));

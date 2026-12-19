@@ -33,6 +33,15 @@ Built for **GTA:SA 1.0 US & SA-MP** (`ModernCore 1.2`, by Softik Inquisitor)
 
 </div>
 
+## Native D3D9 on Wine and older GPUs
+
+Use the `native-d3d9` branch build. Set `NativeD3D9=1` and `Telemetry=0` under `[ModernCore]` in `ModernCore.ini`, then restart the game. The default `NativeD3D9=0` tries D3D11 first and falls back automatically on initialization failure. Wine can use wined3d.
+
+On GTA SA 1.0 US the native path keeps stock occlusion, compatible CPU hooks, WorldPriorityBudget, SubtickEngine and Raw Input button latching. GPU replay, Hi-Z, HBAO, WorldTextGpu and the overlay are disabled. Check individual hook results in `ModernCore.log`. The `Native D3D9 STAT` line distinguishes full game cycles from extra simulation steps and target rates.
+
+Native D3D9 disables automatic uploads. INI version 23 resets legacy opt-in defaults. D3D11 users can explicitly opt in with `Telemetry=1`. Process hooks keep the plugin loaded until exit. Close GTA before replacing or removing the ASI.
+
+
 ---
 
 ## What is this

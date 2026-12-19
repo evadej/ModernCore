@@ -695,8 +695,7 @@ private:
 	{
 		// Hold the slot across reentrant window messages. A failed request may retry with different parameters.
 		if (!g_native.selected) {
-			g_native.selected = true;
-			g_cfg.telemetry = g_cfg.autoHitchReport = false;
+			g_native.Select(g_cfg);
 			SentinelSetPhase("INIT_D3D9");
 		}
 		*out = nullptr;
