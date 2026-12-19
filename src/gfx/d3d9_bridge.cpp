@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d9_bridge.h"
+#include "native_d3d9.h"
 #include "d3d11_device9.h"
 #include "font_atlas.h"
 #include "../core/config.h"
@@ -106,6 +107,9 @@ struct MainDeviceRef {
 	~MainDeviceRef() { Reset(); }
 };
 
+NativeD3D9State    g_native{};
+NativeReadyFn      g_onNativeReady = nullptr;
+NativeReadyFn      g_rebindNativeWindow = nullptr;
 DeviceReadyFn      g_onDeviceReady       = nullptr;
 WndProcFilterFn    g_wndProcFilter       = nullptr;
 HWND               g_hookedHwnd          = nullptr;
@@ -621,6 +625,7 @@ public:
 	HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT bf, BOOL w) override { return m_real->CheckDeviceType(a, t, af, bf, w); }
 	HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT a, D3DDEVTYPE t, D3DFORMAT af, DWORD u, D3DRESOURCETYPE rt, D3DFORMAT cf) override
 	{
+		if (g_cfg.nativeD3D9) return m_real->CheckDeviceFormat(a, t, af, u, rt, cf);
 		switch (static_cast<uint32_t>(cf)) {
 		case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_A8B8G8R8: case D3DFMT_X8B8G8R8:
 		case D3DFMT_R5G6B5:   case D3DFMT_A1R5G5B5: case D3DFMT_X1R5G5B5: case D3DFMT_A4R4G4B4: case D3DFMT_X4R4G4B4: case D3DFMT_R8G8B8:
@@ -641,7 +646,7 @@ public:
 	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override { return m_real->CheckDeviceMultiSampleType(a, t, sf, w, ms, ql); }
 	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override { return m_real->CheckDepthStencilMatch(a, t, af, rf, df); }
 	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a, D3DDEVTYPE t, D3DFORMAT sf, D3DFORMAT tf) override { return m_real->CheckDeviceFormatConversion(a, t, sf, tf); }
-	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { HRESULT hr = m_real->GetDeviceCaps(a, t, c); if (SUCCEEDED(hr) && c) c->Caps2 |= D3DCAPS2_FULLSCREENGAMMA; return hr; }
+	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { HRESULT hr = m_real->GetDeviceCaps(a, t, c); if (!g_cfg.nativeD3D9 && SUCCEEDED(hr) && c) c->Caps2 |= D3DCAPS2_FULLSCREENGAMMA; return hr; }
 	HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT a) override { return m_real->GetAdapterMonitor(a); }
 
 	HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND focusWnd, DWORD behavior,
@@ -656,18 +661,19 @@ public:
 			return m_real->CreateDevice(adapter, devType, focusWnd, behavior, pPP, ppDev);
 		}
 
-		SentinelSetPhase("INIT_D3D11");
 		RecordLifecycle(LifecycleEvent::CreateDevice, pPP->BackBufferWidth, pPP->BackBufferHeight);
-		InstallDetourBridge(m_real, adapter, devType);
+		if (g_cfg.nativeD3D9 || g_native.selected)
+			return CreateNative(adapter, devType, focusWnd, behavior, pPP, ppDev, targetWnd);
+
+		SentinelSetPhase("INIT_D3D11");
 		auto *dev = new ProxyD3D11Device9(this, targetWnd, *pPP, adapter, devType, behavior);
 		if (!dev->Initialize()) {
 			const bool unsupported = dev->IsUnsupportedHardware();
 			dev->Release();
-			g_mainSlotBusy.store(false, std::memory_order_release);
-			if (unsupported) { LogInfo("D3D9Bridge: GPU lacks D3D11 FL 11.0 -> running vanilla D3D9 cleanly"); SentinelDisableQuiet(); }
-			else             { SentinelStepDown("D3D11 init failed -> native D3D9 fallback"); }
-			return m_real->CreateDevice(adapter, devType, focusWnd, behavior, pPP, ppDev);
+			LogInfo("D3D9Bridge: %s -> native D3D9 fallback", unsupported ? "no FL 11.0" : "D3D11 initialization failed");
+			return CreateNative(adapter, devType, focusWnd, behavior, pPP, ppDev, targetWnd);
 		}
+		InstallDetourBridge(m_real, adapter, devType);
 		dev->SetDetourEntries(
 			g_origD3D9Present  ? reinterpret_cast<void *>(g_d3d9PresentEntry)  : nullptr,
 			g_origD3D9Reset    ? reinterpret_cast<void *>(g_d3d9ResetEntry)    : nullptr,
@@ -684,6 +690,34 @@ public:
 	}
 
 private:
+	HRESULT CreateNative(UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
+	                     D3DPRESENT_PARAMETERS *params, IDirect3DDevice9 **out, HWND hwnd)
+	{
+		// Hold the slot across reentrant window messages. A failed request may retry with different parameters.
+		if (!g_native.selected) {
+			g_native.selected = true;
+			g_cfg.telemetry = g_cfg.autoHitchReport = false;
+			SentinelSetPhase("INIT_D3D9");
+		}
+		*out = nullptr;
+		const HRESULT hr = m_real->CreateDevice(adapter, type, focus, flags, params, out);
+		switch (g_native.OnCreated(SUCCEEDED(hr), SUCCEEDED(hr) && *out != nullptr)) {
+		case NativeAction::Install:
+			SentinelSetPhase("RUNNING_D3D9");
+			if (g_onNativeReady) g_onNativeReady(hwnd);
+			break;
+		case NativeAction::Rebind:
+			if (g_rebindNativeWindow) g_rebindNativeWindow(hwnd);
+			LogInfo("Native D3D9: device recreated, process hooks reused");
+			break;
+		case NativeAction::None:
+			LogWarn("Native D3D9: CreateDevice did not return a device (hr=0x%08X)", static_cast<unsigned>(hr));
+			break;
+		}
+		g_mainSlotBusy.store(false, std::memory_order_release);
+		return hr;
+	}
+
 	volatile LONG m_ref = 1;
 	IDirect3D9   *m_real;
 };
@@ -1018,7 +1052,12 @@ void DestroyReleasedDevice(ProxyD3D11Device9 *dev)
 	if (primary) g_mainSlotBusy.store(false, std::memory_order_release);
 }
 
-void SetDeviceReadyCallback(DeviceReadyFn fn) { g_onDeviceReady = fn; }
+void SetDeviceReadyCallback(DeviceReadyFn fn, NativeReadyFn native, NativeReadyFn rebind)
+{
+	g_onDeviceReady = fn;
+	g_onNativeReady = native;
+	g_rebindNativeWindow = rebind;
+}
 void SetWndProcFilter(WndProcFilterFn fn) { g_wndProcFilter = fn; }
 
 bool InstallD3D9Bridge()

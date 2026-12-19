@@ -681,6 +681,7 @@ void IssueReportSubmitAsync(const char *descriptionAnsi)
 
 void IssueReportSubmitWithDumpAsync(const char *descriptionAnsi, const char *customDumpPath, bool silent)
 {
+	if (silent && !g_cfg.telemetry) return;
 	if (g_uploading.exchange(true, std::memory_order_acq_rel)) {
 		if (!silent)
 			SetPendingChat("{FF6EC7}<ModernCore> {FFFFFF}Report is already being sent, please wait...");

@@ -53,6 +53,8 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"[ModernCore]\r\n"
 			"; Master switch (0 = completely disable plugin, game runs on vanilla D3D9)\r\n"
 			"Enabled=%u\r\n"
+			"; Skip D3D11 and use native D3D9 + CPU/Sim/Input (restart required)\r\n"
+			"NativeD3D9=%u\r\n"
 			"\r\n"
 			"; Present without VSync (DXGI Tearing), removes monitor refresh rate cap\r\n"
 			"AllowTearing=%u\r\n"
@@ -147,7 +149,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Write diagnostic log to ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"\r\n"
-			"; Telemetry & auto-diagnostics (1 = on [default], 0 = completely off)\r\n"
+			"; Telemetry & auto-diagnostics (0 = off by default, 1 = opt in on D3D11)\r\n"
 			"; Sends ONLY performance metrics, FPS stats & crash logs to fix bugs faster.\r\n"
 			"; No passwords, nicknames, tokens or personal data are ever collected or stored.\r\n"
 			"Telemetry=%u\r\n"
@@ -155,8 +157,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
+			g_cfg.nativeD3D9 ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
@@ -198,6 +201,8 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"[ModernCore]\r\n"
 			"; Главный рубильник плагина (0 = полностью отключить, игра пойдёт на обычном D3D9)\r\n"
 			"Enabled=%u\r\n"
+			"; Пропустить D3D11 и использовать D3D9 + CPU/Sim/Input (после перезапуска)\r\n"
+			"NativeD3D9=%u\r\n"
 			"\r\n"
 			"; Вывод без вертикальной синхронизации (DXGI Tearing), убирает лок FPS под герцовку монитора\r\n"
 			"AllowTearing=%u\r\n"
@@ -292,7 +297,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Писать подробный лог работы в ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"\r\n"
-			"; Телеметрия и авто-диагностика (1 = вкл [по умолчанию], 0 = полностью выкл)\r\n"
+			"; Телеметрия и автодиагностика (0 = выкл по умолчанию, 1 = разрешить на D3D11)\r\n"
 			"; На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги.\r\n"
 			"; Никакие пароли, ники, токены и личные данные не собираются и не хранятся.\r\n"
 			"Telemetry=%u\r\n"
@@ -300,8 +305,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
+			g_cfg.nativeD3D9 ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
@@ -496,8 +502,12 @@ void LoadConfig()
 	}
 	g_cfg.autoDumpFrame     = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AutoDumpFrame", 0, g_iniPath));
 	g_cfg.logEnabled        = getBool("LogEnabled", 1);
-	g_cfg.autoHitchReport   = getBool("AutoHitchReport", 1);
-	g_cfg.telemetry         = getBool("Telemetry", g_cfg.autoHitchReport ? 1 : 0);
+	g_cfg.nativeD3D9 = getBool("NativeD3D9", 0);
+	// Previous versions wrote Telemetry=1 automatically, even on the first launch.
+	const uint32_t cfgVer = GetPrivateProfileIntA("ModernCore", "ConfigVersion", 1, g_iniPath);
+	char consent[8]{};
+	GetPrivateProfileStringA("ModernCore", "Telemetry", "", consent, sizeof(consent), g_iniPath);
+	g_cfg.telemetry = !g_cfg.nativeD3D9 && cfgVer >= 23u && strcmp(consent, "1") == 0;
 	g_cfg.autoHitchReport   = g_cfg.telemetry;
 	g_cfg.english           = getBool("English", 0);
 	{
@@ -510,8 +520,7 @@ void LoadConfig()
 		}
 	}
 
-	const uint32_t cfgVer   = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "ConfigVersion", 1, g_iniPath));
-	bool migrated = false;
+	bool migrated = cfgVer < 23u;
 	if (cfgVer < 3u) {
 		if (g_cfg.simHz == 0u)
 			g_cfg.simHz = defaultSimHz;

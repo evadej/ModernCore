@@ -133,6 +133,8 @@ struct GtaMouseState {
 using PadUpdateMouseFn = void(__fastcall *)(void *padThis, void *edx);
 
 PadUpdateMouseFn g_origPadUpdateMouse = nullptr;
+bool g_nativeButtons = false; // [SimThread]
+constexpr uint8_t kExpPadUpd[6] = { 0x83, 0xEC, 0x18, 0x55, 0x8B, 0xE9 };
 volatile long   *g_pSimTickId         = nullptr;
 volatile long   *g_pLastMouseTickId   = nullptr;
 
@@ -142,7 +144,22 @@ void __fastcall hkPadUpdateMouse(void *padThis, void *edx)
 		InterlockedExchange(g_pLastMouseTickId, InterlockedCompareExchange(g_pSimTickId, 0, 0));
 
 	g_origPadUpdateMouse(padThis, edx);
-	Camera1000Hz::Instance().OnPadUpdateMouse();
+	if (!g_nativeButtons) {
+		Camera1000Hz::Instance().OnPadUpdateMouse();
+		return;
+	}
+	// No PublishSimView on native D3D9. Consume clicks here without accumulating camera deltas.
+	auto &raw = RawInputThread::Instance();
+	if (!raw.IsRunning()) return;
+	int32_t x = 0, y = 0;
+	uint32_t buttons = 0;
+	raw.DrainSimMouse(x, y, buttons);
+	raw.ConsumeClickWatermark(x, y);
+	if (!buttons || !raw.IsGameFocused() || raw.IsAnyCursorVisible() || mc::IsGtaInputLocked()) return;
+	auto *ms = reinterpret_cast<GtaMouseState *>(gta::kNewMouseState);
+	if ((buttons & RawInputThread::kBtnLmb) && !ms->lmb) ms->lmb = 255;
+	if ((buttons & RawInputThread::kBtnRmb) && !ms->rmb) ms->rmb = 255;
+	if ((buttons & RawInputThread::kBtnMmb) && !ms->mmb) ms->mmb = 255;
 }
 
 float WrapPi(float a) { if (!isfinite(a)) return 0.0f; while (a > kPi) a -= kTwoPi; while (a < -kPi) a += kTwoPi; return a; }
@@ -265,6 +282,14 @@ Camera1000Hz &Camera1000Hz::Instance()
 	return s_inst;
 }
 
+bool Camera1000Hz::InstallNativeButtons()
+{
+	if (!g_cfg.rawInput1000Hz || !IsGta10US()) return false;
+	g_nativeButtons = true;
+	return m_installed || PatchTrampoline(gta::kPadUpdateMouse, sizeof(kExpPadUpd), kExpPadUpd,
+	                                    reinterpret_cast<void *>(&hkPadUpdateMouse), reinterpret_cast<void **>(&g_origPadUpdateMouse));
+}
+
 bool Camera1000Hz::Install()
 {
 	if (m_installed) {
@@ -302,7 +327,6 @@ bool Camera1000Hz::Install()
 	uint8_t curPs[5]{};
 	m_vanillaDInputMouse = SafeReadBytes(reinterpret_cast<const void *>(0x53F417u), curPs, 5) && memcmp(curPs, kExpPsMouse, 5) == 0;
 	m_verifiedRawParityX = m_vanillaDInputMouse; m_verifiedRawParityY = m_vanillaDInputMouse; m_rawParityYSign = m_vanillaDInputMouse ? 1 : 0;
-	static constexpr uint8_t kExpPadUpd[6] = { 0x83, 0xEC, 0x18, 0x55, 0x8B, 0xE9 };
 	const bool okPad = PatchTrampoline(gta::kPadUpdateMouse, 6, kExpPadUpd, reinterpret_cast<void *>(&hkPadUpdateMouse), reinterpret_cast<void **>(&g_origPadUpdateMouse));
 	m_cacheGen.fetch_add(1u, std::memory_order_release);
 	m_installed = okPad;

@@ -40,7 +40,7 @@ RawInputThread &RawInputThread::Instance()
 
 bool RawInputThread::Start(HWND gameHwnd)
 {
-	m_gameHwnd = gameHwnd;
+	SetGameWindow(gameHwnd);
 	LARGE_INTEGER fq{};
 	QueryPerformanceFrequency(&fq);
 	m_qpcFreq = fq.QuadPart;
@@ -66,11 +66,17 @@ void RawInputThread::Stop()
 	InterlockedExchange(&m_running, 0);
 }
 
+void RawInputThread::SetGameWindow(HWND hwnd)
+{
+	m_gameHwnd.store(hwnd, std::memory_order_release);
+	m_lastGateMs.store(0, std::memory_order_relaxed);
+	InterlockedExchange(&m_latchMask, 0);
+}
+
 bool RawInputThread::IsGameFocused() const
 {
-	if (!m_gameHwnd) return false;
-	HWND fg = GetForegroundWindow();
-	return fg == m_gameHwnd && IsIconic(m_gameHwnd) == FALSE;
+	HWND hwnd = m_gameHwnd.load(std::memory_order_acquire);
+	return hwnd && GetForegroundWindow() == hwnd && IsIconic(hwnd) == FALSE;
 }
 
 bool RawInputThread::IsOsCursorVisible() const

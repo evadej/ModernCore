@@ -306,7 +306,7 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 		CloseHandle(hf);
 
 		// Best-effort immediate upload on a fresh thread (1 MB clean stack, safe even on 0xC00000FD).
-		IssueReportNotifyCrashImmediate(s_summary);
+		if (g_cfg.telemetry) IssueReportNotifyCrashImmediate(s_summary);
 	}
 }
 
@@ -420,7 +420,7 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 			WriteLifecycleRing({hf});
 			CloseHandle(hf);
 		}
-		IssueReportNotifyCrashImmediate(summary);
+		if (g_cfg.telemetry) IssueReportNotifyCrashImmediate(summary);
 	}
 	return 0;
 }

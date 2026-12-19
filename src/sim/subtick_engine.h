@@ -10,7 +10,7 @@ namespace mc::sim {
 // 2. PedTick Subtick (/mc pedtick N, default 100 Hz; alias /mc cbug): decouples local player physics (running,
 //    jumping, shooting/+C, driving) at PedTick Hz while keeping world renders at SimHz (e.g. 20 Hz) and
 //    D3D11Presenter running uncapped True-3D Replay in parallel.
-bool InstallSubtickEngine();
+bool InstallSubtickEngine(bool nativeD3D9 = false);
 void ShutdownSubtickEngine();
 
 // True while SubtickEngine is actively pacing Sim ticks (DecoupledLoop defers pacing to it).

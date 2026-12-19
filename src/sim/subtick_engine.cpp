@@ -3,6 +3,8 @@
 #include "subtick_policy.h"
 #include "subtick_scroll.h"
 #include "decoupled_loop.h"
+#include "cpu_opt_gta.h"
+#include "../core/sentinel.h"
 #include "world_priority_budget.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
@@ -120,6 +122,9 @@ HANDLE          g_waitTimer = nullptr;
 bool            g_highResTimer = false, g_timerBoosted = false, g_ntTimerBoosted = false;
 NtSetTimerResFn g_ntSetTimerRes = nullptr;
 ULONG           g_actualTimerRes100ns = 10000;
+bool            g_nativeD3D9 = false; // [SimThread]
+float           g_nativeFullHz = 0.0f;
+uint32_t        g_nativeSubticks = 0;
 bool            g_installed = false, g_idleHookInstalled = false, g_gpEventInstalled = false, g_duckVtblInstalled = false;
 uintptr_t       g_duckOrigTarget = 0;
 
@@ -285,7 +290,7 @@ void __cdecl GuardPreRenderWater()
 	if (g_inSimOnlyTick) return;
 	if (auto f = reinterpret_cast<VoidFn>(g_guards[5].origTarget)) f();
 	// Publish camera, local/contact veh & ped root at the exact same (pubQpc, perQpc) before Scene3D; skip ped while swimming.
-	if (g_subtickActive && !g_subtickExiting && !g_subtickDownsample && g_lastTargetSimHz > 0u && mc::retained::HasLocalLivePose()) {
+	if (!g_nativeD3D9 && g_subtickActive && !g_subtickExiting && !g_subtickDownsample && g_lastTargetSimHz > 0u && mc::retained::HasLocalLivePose()) {
 		const int64_t per = (std::max)((g_qpcFreq * kMinSafeSimUs) / 1000000LL, g_qpcFreq / static_cast<int64_t>(g_lastTargetSimHz));
 		const int64_t preT0 = QpcNow();
 		const bool hasVeh = (GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr);
@@ -724,6 +729,31 @@ void SyncLocalPedAndVehHierarchy(bool isPreRender)
 
 void RunPlayerPostSimStep() { SyncLocalPedAndVehHierarchy(false); }
 
+// Only completed full Idle calls count as frames. A renderless tick must never raise the measured world rate.
+void NativeFullIdle()
+{
+	SentinelOnHealthyFrame();
+	static int64_t start = 0;
+	static uint32_t frames = 0;
+	const int64_t now = QpcNow();
+	if (!start) start = now;
+	++frames;
+	if ((frames & 63u) == 1u) InstallDsoundAplCache();
+	const int64_t elapsed = now - start;
+	if (elapsed < g_qpcFreq) return;
+	const double seconds = static_cast<double>(elapsed) / static_cast<double>(g_qpcFreq);
+	g_nativeFullHz = static_cast<float>(frames / seconds);
+	static DWORD lastLog = 0;
+	const DWORD ms = GetTickCount();
+	if (!lastLog || ms - lastLog >= 5000u) {
+		LogInfo("Native D3D9 STAT: fullIdle=%.1fHz simOnly=%.1fHz target=%uHz rawPackets=%u",
+		        g_nativeFullHz, g_nativeSubticks / seconds, GetSubtickTargetHz(), input::RawInputThread::Instance().TakePacketCount());
+		lastLog = ms;
+	}
+	start = now;
+	frames = g_nativeSubticks = 0;
+}
+
 void __cdecl HookedIdle(void *param)
 {
 	const int depth = g_inHookedIdle++;
@@ -754,7 +784,7 @@ void __cdecl HookedIdle(void *param)
 	// Cap in-vehicle, vehicle-bed/roof contact & swimming physics subticks to <= 100 Hz: GTA:SA CAutomobile::ProcessSuspension +
 	// CPed::ProcessEntityCollision + FramerateVigilante buzz/stumble above 100 Hz (full PedTick resumes on foot!).
 	const uint32_t effPedHz = (GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr || IsLocalPedSwimmingOnFoot()) ? (std::min)(pedTickHz, 100u) : pedTickHz;
-	const float measHz = DecoupledLoop::Instance().MeasuredSimHz();
+	const float measHz = g_nativeD3D9 ? g_nativeFullHz : DecoupledLoop::Instance().MeasuredSimHz();
 	if (effPedHz > 0u) {
 		const float refHz = static_cast<float>((std::min)(effPedHz, effBaseHz));
 		if (measHz > 1.0f && measHz < refHz * 0.85f) g_cpuBoundPed = true;
@@ -773,15 +803,16 @@ void __cdecl HookedIdle(void *param)
 	const bool wantSubForCpu = (measHz > 1.0f) ? (measHz < static_cast<float>(effPedHz) * 0.90f) : (effPedHz >= effBaseHz);
 	const bool worldSlow = forcedLowTick || (effPedHz > effBaseHz) || (wantSubForCpu && (g_cpuBoundPed || WasWorldBudgetClampedRecently() || g_slowIdleLatch));
 	const bool modeDown    = wantDown && canSubDown;
-	const bool modePedTick = !modeDown && g_cfg.cameraInterp && (param != nullptr) && (effPedHz > 0u) && worldSlow && canSubPed;
+	const bool modePedTick = !modeDown && (g_nativeD3D9 || g_cfg.cameraInterp) && (param != nullptr) && (effPedHz > 0u) && worldSlow && canSubPed;
 	if (!modeDown && !modePedTick) {
 		const bool wasActive = (g_subtickActive != 0);
 		if (wasActive) InterlockedExchange(&g_subtickExiting, 1);
 		InterlockedExchange(&g_subtickDownsample, 0); InterlockedExchange(&g_subtickClampDuck, 0);
 		g_lastActiveMode = 0; ResetClocks(); origIdle(param); SubtickScrollObserveSlot(false);
+		if (g_nativeD3D9) NativeFullIdle();
 		if (InterlockedExchange(&g_subtickExiting, 0) != 0 || !wasActive) {
 			InterlockedExchange(&g_subtickActive, 0);
-			if (wasActive) mc::retained::DeactivateLocalLivePose();
+			if (wasActive && !g_nativeD3D9) mc::retained::DeactivateLocalLivePose();
 		}
 		--g_inHookedIdle; return;
 	}
@@ -822,6 +853,7 @@ void __cdecl HookedIdle(void *param)
 		g_lastTickQpc = tStart;
 		g_lastAudioServiceQpc = tStart;
 		origIdle(param); SubtickScrollObserveSlot(false);
+		if (g_nativeD3D9) NativeFullIdle();
 		const int64_t tEnd = QpcNow();
 		g_lastFullIdleDurQpc = tEnd - tStart;
 		g_lastSyncedSnap = CapturePlayerSyncSnapshot();
@@ -837,12 +869,16 @@ void __cdecl HookedIdle(void *param)
 	g_lastTickQpc = simStart;
 	RunSimOnlyIdle(); SubtickScrollObserveSlot(true);
 	RunPlayerPostSimStep();
-	auto &cam = mc::input::Camera1000Hz::Instance();
-	cam.PublishSubtickCamera(gridInterval);
-	const int64_t rawSubPub = cam.LastSubPublishQpc();
-	if (rawSubPub >= simStart) {
-		const int64_t subPer = cam.LastSubPeriodQpc();
-		mc::retained::PublishLocalLivePose((subPer > 0) ? subPer : gridInterval, true, rawSubPub, false, cam.LastSubSnapped());
+	if (g_nativeD3D9) {
+		++g_nativeSubticks;
+	} else {
+		auto &cam = mc::input::Camera1000Hz::Instance();
+		cam.PublishSubtickCamera(gridInterval);
+		const int64_t rawSubPub = cam.LastSubPublishQpc();
+		if (rawSubPub >= simStart) {
+			const int64_t subPer = cam.LastSubPeriodQpc();
+			mc::retained::PublishLocalLivePose((subPer > 0) ? subPer : gridInterval, true, rawSubPub, false, cam.LastSubSnapped());
+		}
 	}
 	const int64_t subDur = QpcNow() - simStart;
 	g_emaSubDurQpc = UpdateSubtickEmaDur(g_emaSubDurQpc, subDur, renderInterval, g_qpcFreq);
@@ -930,10 +966,17 @@ bool InstallGpEventGuard()
 
 } // namespace
 
-bool InstallSubtickEngine()
+bool InstallSubtickEngine(bool nativeD3D9)
 {
-	if (g_installed || !IsGta10US()) return false;
+	if (!IsGta10US()) return false;
+	g_nativeD3D9 = nativeD3D9;
+	if (g_installed) return true;
 	if (GetModuleHandleA("ModernTick.asi") != nullptr) { LogInfo("SubtickEngine: external ModernTick.asi detected -> deferring subtick hooks"); return false; }
+	// Acquire the idle chain before patching subordinate calls. A conflicting owner must leave no partial timer hooks.
+	if (!IsExecutableCodeAddr(ReadRel32Target(kIdleCallSite, 0xE8u)) || !InstallIdleHook()) {
+		LogInfo("SubtickEngine: incompatible Idle site, skipped");
+		return false;
+	}
 	LARGE_INTEGER f{}; QueryPerformanceFrequency(&f);
 	g_qpcFreq = (f.QuadPart > 0) ? f.QuadPart : 10000000LL;
 	if (timeBeginPeriod(1) == TIMERR_NOERROR) g_timerBoosted = true;
@@ -965,16 +1008,16 @@ bool InstallSubtickEngine()
 			VirtualProtect(reinterpret_cast<void *>(kDuckProcessPedVtblSlot), 4, oldProt, &oldProt); g_duckVtblInstalled = true;
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {}
-	InstallGpEventGuard(); const bool okIdle = InstallIdleHook(); g_installed = okIdle;
+	InstallGpEventGuard(); g_installed = true;
 	LogInfo("SubtickEngine: installed (idle=%d guards=%d/%u duck=%d gp=%d hiRes=%d)",
-	        okIdle ? 1 : 0, nGuards, static_cast<unsigned>(sizeof(g_guards) / sizeof(g_guards[0])),
+	        g_idleHookInstalled ? 1 : 0, nGuards, static_cast<unsigned>(sizeof(g_guards) / sizeof(g_guards[0])),
 	        g_duckVtblInstalled ? 1 : 0, g_gpEventInstalled ? 1 : 0, g_highResTimer ? 1 : 0);
-	return okIdle;
+	return true;
 }
 
 void ShutdownSubtickEngine()
 {
-	mc::retained::ResetLocalLivePose();
+	if (!g_nativeD3D9) mc::retained::ResetLocalLivePose();
 	InterlockedExchange(&g_subtickActive, 0); InterlockedExchange(&g_subtickDownsample, 0); InterlockedExchange(&g_subtickClampDuck, 0);
 	if (g_waitTimer) { CloseHandle(g_waitTimer); g_waitTimer = nullptr; }
 	if (g_ntTimerBoosted && g_ntSetTimerRes) { ULONG cur = 0; g_ntSetTimerRes(5000, FALSE, &cur); g_ntTimerBoosted = false; }

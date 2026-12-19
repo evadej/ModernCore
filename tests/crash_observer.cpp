@@ -149,6 +149,7 @@ int RunShutdownChild()
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 	InitTempPaths("shutdown");
 	mc::g_cfg.logEnabled = true;
+	mc::g_cfg.telemetry = true; // Exercise the opted-in path with the local reporter stub.
 	mc::LogInit();
 	mc::InstallPassiveCrashObserver();
 	SetUnhandledExceptionFilter(&MockDownstreamUnhandledFilter);
@@ -180,6 +181,7 @@ int main(int argc, char **argv)
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 	InitTempPaths("main");
 	mc::g_cfg.logEnabled = true;
+	mc::g_cfg.telemetry = true; // Exercise the opted-in path with the local reporter stub.
 	mc::LogInit();
 	mc::InstallPassiveCrashObserver();
 	mc::RecordLifecycle(mc::LifecycleEvent::Boot);

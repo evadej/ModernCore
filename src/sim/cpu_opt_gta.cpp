@@ -368,7 +368,7 @@ bool InstallBuildingDnVertColOpt(bool retainedGpuActive)
 
 	memcpy(g_dnHookJmp, jmp, 5);
 	g_dnVertColInstalled = true;
-	LogInfo("BuildingDnVertColOpt: 0x5D6850 hooked (Retained GPU zero-lock skip + SSE2 fallback)");
+	LogInfo("BuildingDnVertColOpt: 0x5D6850 hooked (CPU SSE2, retained skip=%d)", retainedGpuActive ? 1 : 0);
 	return true;
 }
 

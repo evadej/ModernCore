@@ -94,6 +94,7 @@ public:
 	static Camera1000Hz &Instance();
 
 	bool Install();
+	bool InstallNativeButtons();
 	void Shutdown();
 
 	// [SimThread] Called once per Sim tick when the frame's View/Proj matrices are sealed.

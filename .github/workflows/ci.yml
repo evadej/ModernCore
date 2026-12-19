@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - native-d3d9
   pull_request:
     branches:
       - main

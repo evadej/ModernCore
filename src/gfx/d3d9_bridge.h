@@ -7,10 +7,11 @@ namespace mc::gfx {
 
 class ProxyD3D11Device9;
 using DeviceReadyFn   = void (*)(ProxyD3D11Device9 *dev);
+using NativeReadyFn   = void (*)(HWND hwnd);
 using WndProcFilterFn = bool (*)(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 void DestroyReleasedDevice(ProxyD3D11Device9 *dev);
-void SetDeviceReadyCallback(DeviceReadyFn fn);
+void SetDeviceReadyCallback(DeviceReadyFn fn, NativeReadyFn native, NativeReadyFn rebind);
 void SetWndProcFilter(WndProcFilterFn fn);
 bool InstallD3D9Bridge();
 void ShutdownD3D9Bridge();

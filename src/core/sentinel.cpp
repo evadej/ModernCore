@@ -154,6 +154,8 @@ void SentinelBootBegin()
 				GetPrivateProfileStringA("State", "LastPhase", "", saved, sizeof(saved), StatePath());
 				// Never copy arbitrary contents of the state file into an automatic report.
 				if (strcmp(saved, "INIT_D3D11") == 0) prevPhase = "INIT_D3D11";
+				if (strcmp(saved, "INIT_D3D9") == 0) prevPhase = "INIT_D3D9";
+				if (strcmp(saved, "RUNNING_D3D9") == 0) prevPhase = "RUNNING_D3D9";
 				if (strcmp(saved, "RUNNING_M4") == 0) prevPhase = "RUNNING_M4";
 			}
 			if (prevBoot == 0) {
@@ -201,7 +203,7 @@ void SentinelBootBegin()
 	g_level.store(target, std::memory_order_release);
 	// Do NOT arm BootInProgress=1 during DllMain before CreateDevice: third-party early crashes or
 	// cancelled launches would falsely blame ModernCore and lock it into L1 Safe-Mode.
-	// BootInProgress is armed when SentinelSetPhase("INIT_D3D11") actually initializes our D3D11 device.
+	// BootInProgress is armed only for the main device, including native D3D9.
 	if (prevBoot != 0)
 		WriteStateFile(false);
 
@@ -218,7 +220,7 @@ void SentinelSetPhase(const char *phase)
 	if (!phase)
 		return;
 	_snprintf_s(g_phase, sizeof(g_phase), _TRUNCATE, "%s", phase);
-	if (strcmp(phase, "INIT_D3D11") == 0 && !g_bootCleared &&
+	if ((strcmp(phase, "INIT_D3D11") == 0 || strcmp(phase, "INIT_D3D9") == 0) && !g_bootCleared &&
 	    g_level.load(std::memory_order_acquire) > static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe)) {
 		g_bootArmed   = true;
 		g_bootStartMs = GetTickCount();

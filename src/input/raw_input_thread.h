@@ -16,6 +16,7 @@ public:
 
 	bool Start(HWND gameHwnd);
 	void Stop();
+	void SetGameWindow(HWND hwnd);
 	void SetD3DCursorChecker(CursorVisFn fn) { m_d3dCursorFn = fn; }
 
 	// [SimThread] Drains 1-tick button latches for CPad::UpdateMouse.
@@ -50,7 +51,7 @@ private:
 	RawInputThread() = default;
 	~RawInputThread() { Stop(); }
 
-	HWND          m_gameHwnd     = nullptr;
+	std::atomic<HWND> m_gameHwnd{ nullptr }; // [SimThread -> InputThread]
 	CursorVisFn   m_d3dCursorFn  = nullptr;
 	volatile long m_running      = 0;
 

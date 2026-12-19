@@ -42,6 +42,17 @@ int main()
 	if (!GetTempPathA(MAX_PATH, tmp) || !GetTempFileNameA(tmp, "mcr", 0, g_iniPath)) return 2;
 	struct Cleanup { ~Cleanup() { DeleteFileA(g_iniPath); } } cleanup;
 
+	if (!LoadRates("Telemetry=1\r\nAutoHitchReport=1\r\n")) return 2;
+	Check(!g_cfg.telemetry && !g_cfg.autoHitchReport, "legacy defaults are not consent");
+	if (!LoadRates("Telemetry=1junk\r\n", 23)) return 2;
+	Check(!g_cfg.telemetry, "malformed opt-in");
+	if (!LoadRates("Telemetry=1\r\n", 23)) return 2;
+	Check(g_cfg.telemetry && g_cfg.autoHitchReport, "explicit D3D11 opt-in");
+	if (!LoadRates("Telemetry=1\r\nNativeD3D9=1\r\n", 23)) return 2;
+	SaveConfig();
+	LoadConfig();
+	Check(g_cfg.nativeD3D9 && !g_cfg.telemetry && !g_cfg.autoHitchReport, "native mode roundtrip");
+
 	if (!LoadRates("MaxFps=1\r\nSimHz=31junk\r\nPedTick=299bad\r\n")) return 2;
 	Check(GetMaxFps() == 0 && g_cfg.maxFps == 0, "invalid INI cap");
 	Check(g_cfg.simHz == DetectDefaultSimHz() && g_cfg.pedTickHz == 100, "partial INI ticks");

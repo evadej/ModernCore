@@ -301,32 +301,72 @@ void OnMainDeviceShutdown()
 	mc::retained::DetachLeafCaptureDevice();
 }
 
+void InstallCpuPatches(bool native, bool retainedBuildings, bool retainedRenderer)
+{
+	const bool refs = mc::sim::InstallRefPoolFix();
+	const bool shadows = mc::sim::InstallStaticShadowCache();
+	if (!native) mc::sim::InstallOcclusionOff();
+	const bool buildings = mc::sim::InstallBuildingDnVertColOpt(retainedBuildings);
+	const bool models = mc::sim::InstallModelInfoHashOpt();
+	const bool sound = mc::sim::InstallDsoundAplCache();
+	const bool env = mc::sim::InstallVehEnvMapCoeffCache();
+	const bool fx = mc::sim::InstallBeatInfoAndFxOpt();
+	const bool ped = mc::sim::InstallPedNoColLightFix();
+	mc::sim::InstallMathSse2();
+	mc::sim::InstallRendererOpt(retainedRenderer);
+	mc::sim::InstallRwMathOpt();
+	if (native)
+		mc::LogInfo("Native D3D9 CPU: RefPoolFix=%d StaticShadowCache=%d BuildingDnVertColOpt=%d ModelInfoHashOpt=%d "
+		            "DsoundAplCache=%d VehEnvMapCoeffCache=%d BeatInfoAndFxOpt=%d PedNoColLightFix=%d",
+		            refs, shadows, buildings, models, sound, env, fx, ped);
+}
+
+void RebindNativeWindow(HWND hwnd)
+{
+	mc::input::RawInputThread::Instance().SetGameWindow(hwnd);
+}
+
+void OnNativeD3D9Ready(HWND hwnd)
+{
+	mc::LogInfo("Native D3D9: %s, Telemetry=0, IssueReporter off",
+	            mc::g_cfg.nativeD3D9 ? "forced by INI" : "automatic fallback");
+	mc::LogInfo("Native D3D9: no D3D11 FL 11.0 device, Retained/Hi-Z/HBAO/WorldTextGpu/overlay/DecoupledLoop/reprojection off");
+	if (!mc::IsGta10US()) {
+		mc::LogInfo("Native D3D9: non-1.0 US, game patches skipped");
+		mc::SentinelShutdown();
+		return;
+	}
+	mc::LogInfo("Native D3D9: stock occlusion kept (no Hi-Z), SilentPatchSA=%d GTASA.WidescreenFix=%d",
+	            GetModuleHandleA("SilentPatchSA.asi") != nullptr, GetModuleHandleA("GTASA.WidescreenFix.asi") != nullptr);
+	mc::JobSystem::Instance().InitLazy();
+	InstallCpuPatches(true, false, false);
+	mc::sim::InstallWorldPriorityBudget();
+	auto &raw = mc::input::RawInputThread::Instance();
+	raw.SetD3DCursorChecker(nullptr);
+	const bool observer = mc::g_cfg.rawInput1000Hz && raw.Start(hwnd);
+	const bool buttons = observer && mc::input::Camera1000Hz::Instance().InstallNativeButtons();
+	if (observer && !buttons) raw.Stop();
+	const bool idle = mc::sim::InstallSubtickEngine(true);
+	if (!idle) mc::SentinelShutdown();
+	mc::LogInfo("Native D3D9 + CPU/Sim/Input: workers=%u SubtickEngine=%d RawInput1000Hz=%d (requested=%d observer=%d click latch=%d)",
+	            mc::JobSystem::Instance().WorkerCount(), idle, raw.IsRunning(), mc::g_cfg.rawInput1000Hz, observer, buttons);
+}
+
 void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 {
 	g_activeDev  = dev;
 	g_simWindow = {};
 	g_lastStatMs = GetTickCount();
 	g_lastTelMs  = 0;
-	mc::IssueReportUploadPendingCrashAsync();
-	if (mc::SentinelHadPrevBootFail())
+	if (mc::g_cfg.telemetry) mc::IssueReportUploadPendingCrashAsync();
+	if (mc::g_cfg.telemetry && mc::SentinelHadPrevBootFail())
 		mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-FAIL]", mc::SentinelBootReason());
 	mc::JobSystem::Instance().InitLazy();
 	mc::ui::InitOverlayController();
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
 	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &OnMainDeviceShutdown);
 	mc::gfx::SetWndProcFilter(&mc::ui::HandleOverlayWndProc);
-	mc::sim::InstallRefPoolFix();
-	mc::sim::InstallStaticShadowCache();
-	mc::sim::InstallOcclusionOff();
-	mc::sim::InstallBuildingDnVertColOpt(dev->IsRetainedReady());
-	mc::sim::InstallModelInfoHashOpt();
-	mc::sim::InstallDsoundAplCache();
-	mc::sim::InstallVehEnvMapCoeffCache();
-	mc::sim::InstallBeatInfoAndFxOpt();
-	mc::sim::InstallPedNoColLightFix();
-	mc::sim::InstallMathSse2();
-	mc::sim::InstallRendererOpt(dev->IsRetainedReady() && !dev->IsVirtualGpu());
-	mc::sim::InstallRwMathOpt();
+	InstallCpuPatches(false, dev->IsRetainedReady(), dev->IsRetainedReady() && !dev->IsVirtualGpu());
 	mc::sim::InstallArizonaSjljFast();
 	mc::sim::InstallArizonaApiCaches();
 	mc::sim::DecoupledLoop::Instance().InstallSampFpsLimitHook();
@@ -378,6 +418,15 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 			}
 			return TRUE;
 		}
+		// GTA and other ASIs retain chained callbacks past FreeLibrary. Pin before installing any process hooks.
+		HMODULE pinned = nullptr;
+		if (mc::IsGta10US() && !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+		                                           reinterpret_cast<LPCSTR>(hInst), &pinned)) {
+			CloseHandle(g_instMutex);
+			g_instMutex = nullptr;
+			g_inactive = true;
+			return FALSE;
+		}
 		mc::LogInit();
 		mc::LogInfo("Config: En=%d Tear=%d Async=%d Bdl=%d Font=%d D3dxCopy=%d Ret=%d/%d/%d HiZ=%d Decoupled=%d Raw1000=%d SimHz=%u PedTick=%u MaxFps=%u",
 		            mc::g_cfg.enabled ? 1 : 0, mc::g_cfg.allowTearing ? 1 : 0, mc::g_cfg.asyncPresent ? 1 : 0,
@@ -392,11 +441,10 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		mc::SentinelBootBegin();
 
 		if (mc::SentinelLevel() == mc::DegradeLevel::kL1PassiveSafe) {
-			mc::IssueReportUploadPendingCrashAsync();
-			mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-L1]", mc::SentinelBootReason());
+			mc::LogInfo("Passive safe mode: device hooks and automatic reports skipped");
 		} else {
 			mc::InstallSupersededPluginGuard();
-			mc::gfx::SetDeviceReadyCallback(&OnMainDeviceReady);
+			mc::gfx::SetDeviceReadyCallback(&OnMainDeviceReady, &OnNativeD3D9Ready, &RebindNativeWindow);
 			mc::gfx::InstallD3D9Bridge();
 		}
 	} else if (reason == DLL_PROCESS_DETACH) {
